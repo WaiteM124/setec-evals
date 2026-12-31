@@ -1,0 +1,72 @@
+"""Acceptance testing and sign-off for AI POCs.
+
+setec-evals provides statistical tools for evaluating AI system quality:
+Wilson score intervals, exact McNemar tests, sample-size planning, and
+acceptance gates with pass/fail/inconclusive verdicts.
+"""
+
+from __future__ import annotations
+
+from setec_evals.comparison import compare_runs
+from setec_evals.core import (
+    DEFAULT_ALPHA,
+    VERDICT_BETTER,
+    VERDICT_INDISTINGUISHABLE,
+    VERDICT_WORSE,
+    Z_95,
+    compare_metric,
+    interval_spans_threshold,
+    mcnemar_exact_p,
+    minimum_sample_size,
+    minimum_sample_size_for_gate,
+    paired_counts,
+    paired_verdict,
+    proportion_summary,
+    sample_size_table,
+    wilson_interval,
+)
+from setec_evals.gates import (
+    AcceptanceResult,
+    CaseResult,
+    Criterion,
+    GateConfig,
+    evaluate_acceptance,
+    judge_criterion,
+)
+from setec_evals.report import render_markdown_report, render_text_report
+
+__version__ = "0.1.0"
+
+__all__ = [
+    # Version
+    "__version__",
+    # Constants
+    "Z_95",
+    "DEFAULT_ALPHA",
+    "VERDICT_BETTER",
+    "VERDICT_WORSE",
+    "VERDICT_INDISTINGUISHABLE",
+    # Core statistics
+    "wilson_interval",
+    "proportion_summary",
+    "interval_spans_threshold",
+    "mcnemar_exact_p",
+    "paired_verdict",
+    "paired_counts",
+    "compare_metric",
+    "minimum_sample_size",
+    "minimum_sample_size_for_gate",
+    "sample_size_table",
+    # Gates
+    "Criterion",
+    "GateConfig",
+    "CaseResult",
+    "AcceptanceResult",
+    "judge_criterion",
+    "evaluate_acceptance",
+    # Comparison
+    "compare_runs",
+    # Reports
+    "render_text_report",
+    "render_markdown_report",
+]

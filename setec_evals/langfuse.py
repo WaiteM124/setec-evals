@@ -1,0 +1,266 @@
+"""Optional Langfuse integration for publishing evaluation results.
+
+This module requires the langfuse package. Install with:
+    pip install setec-evals[langfuse]
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from setec_evals.core import proportion_summary
+from setec_evals.gates import AcceptanceResult, CaseResult
+
+if TYPE_CHECKING:
+    from langfuse import Langfuse
+
+
+def _check_langfuse_available() -> None:
+    """Raise ImportError if langfuse is not installed."""
+    try:
+        import langfuse  # noqa: F401
+    except ImportError as e:
+        raise ImportError(
+            "langfuse is required for this feature. Install with: pip install setec-evals[langfuse]"
+        ) from e
+
+
+def publish_acceptance_scores(
+    client: Langfuse,
+    result: AcceptanceResult,
+    *,
+    dataset_run_id: str | None = None,
+    trace_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> list[Any]:
+    """Publish acceptance results as Langfuse scores.
+
+    Args:
+        client: Langfuse client instance.
+        result: Acceptance evaluation result to publish.
+        dataset_run_id: If provided, attach scores to this dataset run.
+        trace_id: If provided, attach scores to this trace.
+        metadata: Additional metadata to include with scores.
+
+    Returns:
+        List of created score objects.
+
+    Raises:
+        ImportError: If langfuse is not installed.
+        ValueError: If neither dataset_run_id nor trace_id is provided.
+    """
+    _check_langfuse_available()
+
+    if dataset_run_id is None and trace_id is None:
+        raise ValueError("either dataset_run_id or trace_id must be provided")
+
+    scores: list[Any] = []
+    base_metadata = metadata or {}
+
+    for criterion in result.criteria_results:
+        score_metadata = {
+            **base_metadata,
+            "criterion_id": criterion["id"],
+            "threshold": criterion["threshold"],
+            "minimum_n": criterion["minimum_n"],
+            "hard_gate": criterion.get("hard_gate", False),
+            "n": criterion["n"],
+            "successes": criterion.get("successes", 0),
+            "ci_low": criterion["ci_low"],
+            "ci_high": criterion["ci_high"],
+            "level": 0.95,
+        }
+
+        comment = (
+            f"95% Wilson {criterion['ci_low']:.4f}-{criterion['ci_high']:.4f}; "
+            f"n={criterion['n']}; verdict={criterion['verdict']}"
+        )
+
+        score_kwargs: dict[str, Any] = {
+            "name": f"{criterion['metric']}_acceptance",
+            "value": criterion["rate"],
+            "data_type": "NUMERIC",
+            "comment": comment,
+            "metadata": score_metadata,
+        }
+
+        if dataset_run_id:
+            score_kwargs["dataset_run_id"] = dataset_run_id
+        if trace_id:
+            score_kwargs["trace_id"] = trace_id
+
+        score = client.create_score(**score_kwargs)
+        scores.append(score)
+
+    # Publish overall result
+    overall_value = {"pass": 1.0, "fail": 0.0, "inconclusive": 0.5}.get(result.overall, 0.0)
+    overall_kwargs: dict[str, Any] = {
+        "name": "acceptance_overall",
+        "value": overall_value,
+        "data_type": "NUMERIC",
+        "comment": f"Overall verdict: {result.overall}",
+        "metadata": {**base_metadata, "verdict": result.overall},
+    }
+
+    if dataset_run_id:
+        overall_kwargs["dataset_run_id"] = dataset_run_id
+    if trace_id:
+        overall_kwargs["trace_id"] = trace_id
+
+    scores.append(client.create_score(**overall_kwargs))
+
+    return scores
+
+
+def publish_case_scores(
+    client: Langfuse,
+    cases: list[CaseResult],
+    *,
+    trace_id: str,
+    metric_names: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> list[Any]:
+    """Publish per-case evaluation scores to Langfuse.
+
+    Args:
+        client: Langfuse client instance.
+        cases: List of case results.
+        trace_id: Trace ID to attach scores to.
+        metric_names: Metrics to publish. If None, publishes all metrics.
+        metadata: Additional metadata to include.
+
+    Returns:
+        List of created score objects.
+
+    Raises:
+        ImportError: If langfuse is not installed.
+    """
+    _check_langfuse_available()
+
+    scores: list[Any] = []
+    base_metadata = metadata or {}
+
+    for case in cases:
+        metrics_to_publish = metric_names or list(case.outcomes.keys())
+
+        for metric in metrics_to_publish:
+            if metric not in case.outcomes:
+                continue
+
+            score = client.create_score(
+                trace_id=trace_id,
+                name=metric,
+                value=1.0 if case.outcomes[metric] else 0.0,
+                data_type="NUMERIC",
+                metadata={
+                    **base_metadata,
+                    "case_id": case.case_id,
+                    "tags": case.tags,
+                },
+            )
+            scores.append(score)
+
+    return scores
+
+
+def publish_wilson_scores(
+    client: Langfuse,
+    cases: list[CaseResult],
+    metric_names: list[str],
+    *,
+    dataset_run_id: str | None = None,
+    trace_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> list[Any]:
+    """Publish Wilson interval scores for metrics across all cases.
+
+    Creates run-level scores with the rate and confidence interval bounds.
+
+    Args:
+        client: Langfuse client instance.
+        cases: List of case results.
+        metric_names: Metrics to calculate and publish.
+        dataset_run_id: If provided, attach scores to this dataset run.
+        trace_id: If provided, attach scores to this trace.
+        metadata: Additional metadata to include.
+
+    Returns:
+        List of created score objects.
+
+    Raises:
+        ImportError: If langfuse is not installed.
+        ValueError: If neither dataset_run_id nor trace_id is provided.
+    """
+    _check_langfuse_available()
+
+    if dataset_run_id is None and trace_id is None:
+        raise ValueError("either dataset_run_id or trace_id must be provided")
+
+    scores: list[Any] = []
+    base_metadata = metadata or {}
+
+    for metric in metric_names:
+        successes = 0
+        n = 0
+        for case in cases:
+            if metric in case.outcomes:
+                n += 1
+                if case.outcomes[metric]:
+                    successes += 1
+
+        if n == 0:
+            continue
+
+        summary = proportion_summary(successes, n)
+
+        score_kwargs_base: dict[str, Any] = {
+            "data_type": "NUMERIC",
+            "metadata": {
+                **base_metadata,
+                "n": n,
+                "successes": successes,
+                "ci_low": summary["ci_low"],
+                "ci_high": summary["ci_high"],
+                "level": 0.95,
+            },
+        }
+
+        if dataset_run_id:
+            score_kwargs_base["dataset_run_id"] = dataset_run_id
+        if trace_id:
+            score_kwargs_base["trace_id"] = trace_id
+
+        # Rate score
+        scores.append(
+            client.create_score(
+                **score_kwargs_base,
+                name=metric,
+                value=summary["rate"],
+                comment=f"95% Wilson {summary['ci_low']:.4f}-{summary['ci_high']:.4f}; n={n}",
+            )
+        )
+
+        # Individual bound scores for dashboard widgets
+        scores.append(
+            client.create_score(
+                **{**score_kwargs_base, "metadata": base_metadata},
+                name=f"{metric}_n",
+                value=float(n),
+            )
+        )
+        scores.append(
+            client.create_score(
+                **{**score_kwargs_base, "metadata": base_metadata},
+                name=f"{metric}_ci_low",
+                value=summary["ci_low"],
+            )
+        )
+        scores.append(
+            client.create_score(
+                **{**score_kwargs_base, "metadata": base_metadata},
+                name=f"{metric}_ci_high",
+                value=summary["ci_high"],
+            )
+        )
+
+    return scores
