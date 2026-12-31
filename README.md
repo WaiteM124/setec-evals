@@ -20,20 +20,16 @@ The core package uses only the Python standard library. Langfuse integration is 
 
 ## Installation
 
+setec-evals is not yet published on PyPI; a release is planned. Install directly from GitHub:
+
 ```bash
-pip install setec-evals
+pip install "setec-evals @ git+https://github.com/WaiteM124/setec-evals.git"
 ```
 
 For Langfuse publishing support:
 
 ```bash
-pip install setec-evals[langfuse]
-```
-
-**From source (git dependency):**
-
-```bash
-pip install git+https://github.com/WaiteM124/setec-evals.git
+pip install "setec-evals[langfuse] @ git+https://github.com/WaiteM124/setec-evals.git"
 ```
 
 ## Quick start

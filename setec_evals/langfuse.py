@@ -1,7 +1,7 @@
 """Optional Langfuse integration for publishing evaluation results.
 
 This module requires the langfuse package. Install with:
-    pip install setec-evals[langfuse]
+    pip install "setec-evals[langfuse] @ git+https://github.com/WaiteM124/setec-evals.git"
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ def _check_langfuse_available() -> None:
         import langfuse  # noqa: F401
     except ImportError as e:
         raise ImportError(
-            "langfuse is required for this feature. Install with: pip install setec-evals[langfuse]"
+            "langfuse is required for this feature. Install with: "
+            'pip install "setec-evals[langfuse] @ git+https://github.com/WaiteM124/setec-evals.git"'
         ) from e
 
 
