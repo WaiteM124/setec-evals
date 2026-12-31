@@ -356,7 +356,9 @@ class TestExperimentSummaryText:
         """Test with custom metric labels."""
         from setec_evals.core import experiment_summary_text
 
-        proportions = {"cost_code_exact": {"successes": 7, "n": 7, "ci_low": 0.6457, "ci_high": 1.0}}
+        proportions = {
+            "cost_code_exact": {"successes": 7, "n": 7, "ci_low": 0.6457, "ci_high": 1.0}
+        }
         labels = {"cost_code_exact": "Suggested cost code matched the expected code"}
         result = experiment_summary_text(proportions, labels)
         assert "Suggested cost code matched the expected code: 7/7 correct" in result
