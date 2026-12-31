@@ -283,3 +283,86 @@ def sample_size_table(
         }
         for margin in margins
     ]
+
+
+def plain_english_summary(
+    metric_label: str,
+    successes: int,
+    n: int,
+    *,
+    ci_low: float | None = None,
+    ci_high: float | None = None,
+) -> str:
+    """Plain-English sentence describing a proportion metric with its CI.
+
+    Generates a human-readable summary suitable for stakeholder reports,
+    Langfuse score comments, and experiment descriptions.
+
+    Args:
+        metric_label: Human-readable description of the metric
+            (e.g., "Suggested cost code matched the expected code").
+        successes: Number of successful outcomes.
+        n: Total number of trials.
+        ci_low: Pre-computed Wilson CI lower bound (computed if None).
+        ci_high: Pre-computed Wilson CI upper bound (computed if None).
+
+    Returns:
+        A full sentence like:
+        "Suggested cost code matched the expected code: 7/7 correct (100.0%).
+         95% confidence interval: 64.6%-100.0%.
+         The true accuracy probably lies in this range."
+
+    Example:
+        >>> plain_english_summary("Cost code accuracy", 7, 7)
+        'Cost code accuracy: 7/7 correct (100.0%). 95% confidence interval: ...'
+    """
+    if ci_low is None or ci_high is None:
+        ci_low, ci_high = wilson_interval(successes, n)
+    rate_pct = (successes / n) * 100.0 if n > 0 else 0.0
+    low_pct = ci_low * 100.0
+    high_pct = ci_high * 100.0
+    return (
+        f"{metric_label}: {successes}/{n} correct ({rate_pct:.1f}%). "
+        f"95% confidence interval: {low_pct:.1f}%-{high_pct:.1f}%. "
+        "The true accuracy probably lies in this range."
+    )
+
+
+def experiment_summary_text(
+    proportions: dict[str, dict[str, float | int]],
+    metric_labels: dict[str, str] | None = None,
+) -> str:
+    """Multi-line plain-English summary for all metrics.
+
+    Suitable for experiment descriptions, stakeholder reports, and
+    any context where a non-technical reader needs to understand
+    evaluation results.
+
+    Args:
+        proportions: Dictionary mapping metric names to proportion summaries.
+            Each summary should have keys: successes, n, ci_low, ci_high.
+        metric_labels: Optional mapping from metric names to human-readable
+            labels. If not provided, metric names are title-cased with
+            underscores replaced by spaces.
+
+    Returns:
+        Multi-line string with one plain-English summary per metric.
+
+    Example:
+        >>> proportions = {
+        ...     "cost_code_exact": {"successes": 7, "n": 7, "ci_low": 0.65, "ci_high": 1.0},
+        ... }
+        >>> print(experiment_summary_text(proportions))
+        Cost Code Exact: 7/7 correct (100.0%). 95% confidence interval: ...
+    """
+    labels = metric_labels or {}
+    lines: list[str] = []
+    for metric, summary in proportions.items():
+        label = labels.get(metric, metric.replace("_", " ").title())
+        successes = int(summary.get("successes", 0))
+        n = int(summary.get("n", 0))
+        ci_low = float(summary.get("ci_low", 0.0))
+        ci_high = float(summary.get("ci_high", 1.0))
+        if n > 0:
+            lines.append(plain_english_summary(label, successes, n, ci_low=ci_low, ci_high=ci_high))
+    return "\n".join(lines)

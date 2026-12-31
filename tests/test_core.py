@@ -304,3 +304,80 @@ class TestConstants:
     def test_default_alpha(self) -> None:
         """DEFAULT_ALPHA should be 0.05."""
         assert DEFAULT_ALPHA == 0.05
+
+
+class TestPlainEnglishSummary:
+    """Tests for plain_english_summary function."""
+
+    def test_format_7_of_7(self) -> None:
+        """Test plain English format for perfect score."""
+        from setec_evals.core import plain_english_summary
+
+        result = plain_english_summary("Cost code accuracy", 7, 7)
+        assert "Cost code accuracy: 7/7 correct (100.0%)" in result
+        assert "95% confidence interval:" in result
+        assert "The true accuracy probably lies in this range." in result
+
+    def test_format_19_of_21(self) -> None:
+        """Test plain English format for partial success."""
+        from setec_evals.core import plain_english_summary
+
+        result = plain_english_summary("Decision accuracy", 19, 21)
+        assert "Decision accuracy: 19/21 correct (90.5%)" in result
+        assert "95% confidence interval: 71.1%-97.3%." in result
+
+    def test_custom_ci_bounds(self) -> None:
+        """Test with pre-computed CI bounds."""
+        from setec_evals.core import plain_english_summary
+
+        result = plain_english_summary("Test", 5, 10, ci_low=0.25, ci_high=0.75)
+        assert "5/10 correct (50.0%)" in result
+        assert "25.0%-75.0%" in result
+
+
+class TestExperimentSummaryText:
+    """Tests for experiment_summary_text function."""
+
+    def test_multiple_metrics(self) -> None:
+        """Test summary with multiple metrics."""
+        from setec_evals.core import experiment_summary_text
+
+        proportions = {
+            "cost_code_exact": {"successes": 7, "n": 7, "ci_low": 0.6457, "ci_high": 1.0},
+            "decision_exact": {"successes": 6, "n": 7, "ci_low": 0.5367, "ci_high": 0.9633},
+        }
+        result = experiment_summary_text(proportions)
+        assert "Cost Code Exact" in result
+        assert "Decision Exact" in result
+        assert "7/7 correct" in result
+        assert "6/7 correct" in result
+
+    def test_custom_labels(self) -> None:
+        """Test with custom metric labels."""
+        from setec_evals.core import experiment_summary_text
+
+        proportions = {
+            "cost_code_exact": {"successes": 7, "n": 7, "ci_low": 0.6457, "ci_high": 1.0}
+        }
+        labels = {"cost_code_exact": "Suggested cost code matched the expected code"}
+        result = experiment_summary_text(proportions, labels)
+        assert "Suggested cost code matched the expected code: 7/7 correct" in result
+
+    def test_empty_proportions(self) -> None:
+        """Test with empty proportions."""
+        from setec_evals.core import experiment_summary_text
+
+        result = experiment_summary_text({})
+        assert result == ""
+
+    def test_skips_zero_n(self) -> None:
+        """Test that metrics with n=0 are skipped."""
+        from setec_evals.core import experiment_summary_text
+
+        proportions = {
+            "metric_a": {"successes": 5, "n": 5, "ci_low": 0.5, "ci_high": 1.0},
+            "metric_b": {"successes": 0, "n": 0, "ci_low": 0.0, "ci_high": 0.0},
+        }
+        result = experiment_summary_text(proportions)
+        assert "Metric A" in result
+        assert "Metric B" not in result
