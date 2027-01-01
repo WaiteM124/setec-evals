@@ -268,25 +268,28 @@ from setec_evals import suggest_next_samples
 counts = {
     "accuracy": (90, 100),      # 90% rate, inconclusive at 85% threshold
     "safety": (98, 100),        # 98% rate, decisive pass
-    "relevance": (17, 20),      # 85% rate with small n, inconclusive
+    "relevance": (17, 20),      # 85% rate exactly at threshold
+    "latency": (14, 20),        # 70% rate with small n, inconclusive
     "completeness": (60, 100),  # 60% rate, decisive fail
 }
 
 suggestions = suggest_next_samples(counts, threshold=0.85)
 for s in suggestions:
     if s.current_verdict == "inconclusive":
-        print(f"{s.subset}: need {s.extra_needed} more -> {s.direction}")
+        print(f"{s.subset}: {s.direction}, need {s.extra_needed} more")
 # Output:
-#   accuracy: need 124 more -> pass
-#   relevance: need 476 more -> fail
+#   latency: fail, need 2 more
+#   accuracy: pass, need 124 more
+#   relevance: unreachable, need None more
 ```
 
 The output for the example above:
 
 | Subset | Current | Rate | Wilson CI | Extra needed | Direction |
 |--------|--------:|-----:|-----------|-------------:|-----------|
+| latency | 14/20 | 70.0% | 0.481-0.855 | 2 | → fail |
 | accuracy | 90/100 | 90.0% | 0.826-0.945 | 124 | → pass |
-| relevance | 17/20 | 85.0% | 0.640-0.948 | 476 | → fail |
+| relevance | 17/20 | 85.0% | 0.640-0.948 | — | unreachable |
 | completeness | 60/100 | 60.0% | 0.502-0.691 | — | decisive fail |
 | safety | 98/100 | 98.0% | 0.930-0.994 | — | decisive pass |
 
@@ -294,7 +297,7 @@ The output for the example above:
 
 - **Smoothed rate estimation:** Uses Laplace (add-one) smoothing when projecting future outcomes, so a zero-failure subset (e.g. 10/10) is not treated as perfect. The smoothed rate 11/12 ≈ 91.7% is used for planning, not the observed 100%.
 - **Direction prediction:** Reports whether additional samples would likely lead to a decisive pass (lower bound clears threshold) or decisive fail (upper bound falls below threshold).
-- **Unreachable detection:** When the observed rate sits at or very near the threshold, no feasible sample size can decide the verdict—these are marked as "unreachable".
+- **At-threshold detection:** When the observed rate is at or within `at_threshold_tolerance` (default 0.01) of the threshold, or the required samples exceed `max_extra` (default 10000), the subset is marked "unreachable" with a note to collect a larger fresh sample or revisit whether the threshold is appropriate.
 - **Ranking:** Inconclusive subsets are ranked by `extra_needed` ascending. Optional `weights` parameter allows ranking by production traffic share (extra_needed / weight).
 - **Budget allocation:** Optional `budget` parameter enables greedy allocation of a labelling budget across subsets.
 

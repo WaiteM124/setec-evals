@@ -404,6 +404,8 @@ def suggest_next_samples(
     confidence: float = 0.95,
     weights: dict[str, float] | None = None,
     budget: int | None = None,
+    at_threshold_tolerance: float = 0.01,
+    max_extra: int = 10000,
 ) -> list[SampleSuggestion]:
     """Suggest where to sample next when subsets have inconclusive verdicts.
 
@@ -415,6 +417,11 @@ def suggest_next_samples(
     so a zero-failure subset is not treated as perfect. For example, 10/10
     observed is smoothed to 11/12 ≈ 91.7% when estimating future outcomes.
 
+    When the observed rate is at or very near the threshold (within
+    at_threshold_tolerance), or when the required extra samples exceed
+    max_extra, the subset is marked as 'unreachable' rather than suggesting
+    a misleadingly large sample size.
+
     Args:
         per_subset_counts: Dictionary mapping subset names to (successes, n).
         threshold: The pass threshold (0 to 1).
@@ -424,6 +431,10 @@ def suggest_next_samples(
             When provided, subsets are ranked by extra_needed / weight.
         budget: Optional total labelling budget. When provided, allocates
             samples greedily to subsets that can be resolved within budget.
+        at_threshold_tolerance: When the observed rate is within this
+            tolerance of the threshold, mark as unreachable (default 0.01).
+        max_extra: Maximum extra samples to consider feasible; beyond this
+            the subset is marked unreachable (default 10000).
 
     Returns:
         List of SampleSuggestion objects, ranked by:
@@ -437,6 +448,8 @@ def suggest_next_samples(
         ValueError: If any count is negative or successes > n.
         ValueError: If any weight is non-positive.
         ValueError: If budget is non-positive.
+        ValueError: If at_threshold_tolerance is negative.
+        ValueError: If max_extra is not positive.
 
     Example:
         >>> counts = {"accuracy": (85, 100), "safety": (48, 50)}
@@ -454,6 +467,12 @@ def suggest_next_samples(
                 raise ValueError(f"weight for '{subset}' must be positive, got {w}")
     if budget is not None and budget <= 0:
         raise ValueError(f"budget must be positive, got {budget}")
+    if at_threshold_tolerance < 0:
+        raise ValueError(
+            f"at_threshold_tolerance must be non-negative, got {at_threshold_tolerance}"
+        )
+    if max_extra <= 0:
+        raise ValueError(f"max_extra must be positive, got {max_extra}")
 
     z = _z_for_confidence(confidence)
     suggestions: list[SampleSuggestion] = []
@@ -513,63 +532,94 @@ def suggest_next_samples(
             )
             continue
 
-        smoothed = _smoothed_rate(successes, n)
-        near_threshold = abs(smoothed - threshold) < 0.02
-
-        extra_pass = _extra_samples_for_pass(successes, n, threshold, z)
-        extra_fail = _extra_samples_for_fail(successes, n, threshold, z)
-
-        if extra_pass is None and extra_fail is None:
+        at_threshold = abs(rate - threshold) <= at_threshold_tolerance
+        if at_threshold:
             direction: Direction = "unreachable"
             extra_needed: int | None = None
             note = (
-                f"Rate ({rate:.1%}) is too close to threshold ({threshold:.1%}); "
-                "no feasible sample size can decide the verdict."
+                f"Observed rate ({rate:.1%}) is at the threshold ({threshold:.1%}); "
+                "no feasible sample size will decide this. Collect a larger fresh sample "
+                "to refine the estimate, or revisit whether the threshold is appropriate."
             )
-        elif near_threshold and extra_pass is not None and extra_fail is not None:
-            min_extra = min(extra_pass, extra_fail)
-            if min_extra > 10000:
+        else:
+            extra_pass = _extra_samples_for_pass(successes, n, threshold, z, max_search=max_extra)
+            extra_fail = _extra_samples_for_fail(successes, n, threshold, z, max_search=max_extra)
+
+            if extra_pass is None and extra_fail is None:
                 direction = "unreachable"
                 extra_needed = None
                 note = (
-                    f"Rate ({rate:.1%}) sits near threshold ({threshold:.1%}); "
-                    f"would need {min_extra}+ samples which is likely infeasible."
+                    f"Rate ({rate:.1%}) is too close to threshold ({threshold:.1%}); "
+                    f"no feasible sample size (up to {max_extra}) can decide the verdict."
                 )
-            elif extra_pass <= extra_fail:
-                direction = "pass"
-                extra_needed = extra_pass
-                note = (
-                    f"Collect {extra_pass} more samples; if the observed rate "
-                    f"({rate:.1%}) holds, the lower bound should clear {threshold:.1%}."
-                )
+            elif extra_pass is not None and extra_fail is not None:
+                if extra_pass <= extra_fail:
+                    if extra_pass > max_extra:
+                        direction = "unreachable"
+                        extra_needed = None
+                        note = (
+                            f"Rate ({rate:.1%}) sits near threshold ({threshold:.1%}); "
+                            f"would need {extra_pass}+ samples which exceeds the feasible cap."
+                        )
+                    else:
+                        direction = "pass"
+                        extra_needed = extra_pass
+                        note = (
+                            f"Collect {extra_pass} more samples; if the observed rate "
+                            f"({rate:.1%}) holds, the lower bound should clear {threshold:.1%}."
+                        )
+                else:
+                    if extra_fail > max_extra:
+                        direction = "unreachable"
+                        extra_needed = None
+                        note = (
+                            f"Rate ({rate:.1%}) sits near threshold ({threshold:.1%}); "
+                            f"would need {extra_fail}+ samples which exceeds the feasible cap."
+                        )
+                    else:
+                        direction = "fail"
+                        extra_needed = extra_fail
+                        note = (
+                            f"Collect {extra_fail} more samples; if the observed rate "
+                            f"({rate:.1%}) holds, the upper bound should fall below {threshold:.1%}."
+                        )
+            elif extra_pass is not None:
+                if extra_pass > max_extra:
+                    direction = "unreachable"
+                    extra_needed = None
+                    note = (
+                        f"Rate ({rate:.1%}) would need {extra_pass}+ samples to pass, "
+                        f"which exceeds the feasible cap of {max_extra}."
+                    )
+                else:
+                    direction = "pass"
+                    extra_needed = extra_pass
+                    note = (
+                        f"Collect {extra_pass} more samples; if the observed rate "
+                        f"({rate:.1%}) holds, the lower bound should clear {threshold:.1%}."
+                    )
+            elif extra_fail is not None:
+                if extra_fail > max_extra:
+                    direction = "unreachable"
+                    extra_needed = None
+                    note = (
+                        f"Rate ({rate:.1%}) would need {extra_fail}+ samples to fail decisively, "
+                        f"which exceeds the feasible cap of {max_extra}."
+                    )
+                else:
+                    direction = "fail"
+                    extra_needed = extra_fail
+                    note = (
+                        f"Collect {extra_fail} more samples; if the observed rate "
+                        f"({rate:.1%}) holds, the upper bound should fall below {threshold:.1%}."
+                    )
             else:
-                direction = "fail"
-                extra_needed = extra_fail
+                direction = "unreachable"
+                extra_needed = None
                 note = (
-                    f"Collect {extra_fail} more samples; if the observed rate "
-                    f"({rate:.1%}) holds, the upper bound should fall below {threshold:.1%}."
+                    f"Rate ({rate:.1%}) is too close to threshold ({threshold:.1%}); "
+                    "no feasible sample size can decide the verdict."
                 )
-        elif extra_pass is not None and (extra_fail is None or extra_pass <= extra_fail):
-            direction = "pass"
-            extra_needed = extra_pass
-            note = (
-                f"Collect {extra_pass} more samples; if the observed rate "
-                f"({rate:.1%}) holds, the lower bound should clear {threshold:.1%}."
-            )
-        elif extra_fail is not None:
-            direction = "fail"
-            extra_needed = extra_fail
-            note = (
-                f"Collect {extra_fail} more samples; if the observed rate "
-                f"({rate:.1%}) holds, the upper bound should fall below {threshold:.1%}."
-            )
-        else:
-            direction = "unreachable"
-            extra_needed = None
-            note = (
-                f"Rate ({rate:.1%}) is too close to threshold ({threshold:.1%}); "
-                "no feasible sample size can decide the verdict."
-            )
 
         suggestions.append(
             SampleSuggestion(

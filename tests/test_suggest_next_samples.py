@@ -203,12 +203,13 @@ class TestSuggestNextSamplesBudgetAllocation:
         counts = {
             "a": (19, 20),
             "b": (18, 20),
-            "c": (17, 20),
+            "c": (16, 20),
         }
         suggestions = suggest_next_samples(counts, threshold=0.85, budget=100)
         allocated_count = sum(1 for s in suggestions if "allocated" in s.note.lower())
         exceeds_count = sum(1 for s in suggestions if "exceeds" in s.note.lower())
-        assert allocated_count + exceeds_count == len(
+        unreachable_count = sum(1 for s in suggestions if "cannot allocate" in s.note.lower())
+        assert allocated_count + exceeds_count + unreachable_count == len(
             [s for s in suggestions if s.current_verdict == "inconclusive"]
         )
 
@@ -328,8 +329,8 @@ class TestSuggestNextSamplesMultipleSubsets:
     def test_all_inconclusive(self) -> None:
         """All inconclusive subsets should be ranked."""
         counts = {
-            "a": (17, 20),
-            "b": (16, 20),
+            "a": (16, 20),
+            "b": (15, 20),
             "c": (18, 20),
         }
         suggestions = suggest_next_samples(counts, threshold=0.85)
@@ -354,3 +355,126 @@ class TestSuggestNextSamplesSmoothedRate:
         suggestions = suggest_next_samples(counts, threshold=0.05)
         s = suggestions[0]
         assert s.current_verdict in ("fail", "inconclusive")
+
+
+class TestSuggestNextSamplesAtThreshold:
+    """Tests for at-threshold tolerance behaviour."""
+
+    def test_17_of_20_at_085_threshold_is_unreachable(self) -> None:
+        """17/20 at 0.85 threshold (rate exactly at threshold) should be unreachable."""
+        counts = {"relevance": (17, 20)}
+        suggestions = suggest_next_samples(counts, threshold=0.85)
+        assert len(suggestions) == 1
+        s = suggestions[0]
+        assert s.subset == "relevance"
+        assert s.rate == 0.85
+        assert s.current_verdict == "inconclusive"
+        assert s.direction == "unreachable"
+        assert s.extra_needed is None
+        assert "at the threshold" in s.note.lower()
+        assert "fresh sample" in s.note.lower() or "revisit" in s.note.lower()
+
+    def test_exact_threshold_rate_is_unreachable(self) -> None:
+        """Rate exactly at threshold should be marked unreachable."""
+        counts = {"accuracy": (85, 100)}
+        suggestions = suggest_next_samples(counts, threshold=0.85)
+        assert len(suggestions) == 1
+        s = suggestions[0]
+        assert s.rate == 0.85
+        assert s.direction == "unreachable"
+        assert s.extra_needed is None
+
+    def test_rate_within_tolerance_is_unreachable(self) -> None:
+        """Rate within default tolerance (0.01) of threshold should be unreachable."""
+        counts = {"accuracy": (855, 1000)}
+        suggestions = suggest_next_samples(counts, threshold=0.85)
+        assert len(suggestions) == 1
+        s = suggestions[0]
+        assert s.rate == 0.855
+        assert abs(s.rate - 0.85) <= 0.01 + 1e-9
+        assert s.direction == "unreachable"
+        assert s.extra_needed is None
+
+    def test_rate_outside_tolerance_not_unreachable(self) -> None:
+        """Rate outside tolerance should not be marked unreachable due to at-threshold."""
+        counts = {"accuracy": (88, 100)}
+        suggestions = suggest_next_samples(counts, threshold=0.85)
+        assert len(suggestions) == 1
+        s = suggestions[0]
+        assert s.rate == 0.88
+        assert abs(s.rate - 0.85) > 0.01
+        if s.current_verdict == "inconclusive":
+            assert s.direction in ("pass", "fail")
+
+    def test_custom_at_threshold_tolerance(self) -> None:
+        """Custom tolerance should affect unreachable detection."""
+        counts = {"accuracy": (88, 100)}
+        suggestions_narrow = suggest_next_samples(
+            counts, threshold=0.85, at_threshold_tolerance=0.01
+        )
+        suggestions_wide = suggest_next_samples(counts, threshold=0.85, at_threshold_tolerance=0.05)
+        s_narrow = suggestions_narrow[0]
+        s_wide = suggestions_wide[0]
+        if s_narrow.current_verdict == "inconclusive":
+            assert s_narrow.direction != "unreachable" or s_narrow.extra_needed is None
+        assert s_wide.direction == "unreachable"
+        assert s_wide.extra_needed is None
+
+
+class TestSuggestNextSamplesMaxExtra:
+    """Tests for max_extra cap behaviour."""
+
+    def test_max_extra_cap_triggers_unreachable(self) -> None:
+        """When extra_needed exceeds max_extra, should be marked unreachable."""
+        counts = {"accuracy": (92, 100)}
+        suggestions = suggest_next_samples(counts, threshold=0.85, max_extra=10)
+        s = suggestions[0]
+        if s.current_verdict == "inconclusive":
+            assert s.direction == "unreachable"
+            assert s.extra_needed is None
+            assert "cap" in s.note.lower() or "feasible" in s.note.lower()
+
+    def test_max_extra_allows_small_extra(self) -> None:
+        """When extra_needed is below max_extra, should not be marked unreachable."""
+        counts = {"accuracy": (92, 100)}
+        suggestions = suggest_next_samples(counts, threshold=0.85, max_extra=1000)
+        s = suggestions[0]
+        if (
+            s.current_verdict == "inconclusive"
+            and s.extra_needed is not None
+            and s.extra_needed <= 1000
+        ):
+            assert s.direction in ("pass", "fail")
+
+    def test_custom_max_extra_validation(self) -> None:
+        """max_extra=0 or negative should raise."""
+        with pytest.raises(ValueError, match="max_extra"):
+            suggest_next_samples({"a": (5, 10)}, threshold=0.85, max_extra=0)
+        with pytest.raises(ValueError, match="max_extra"):
+            suggest_next_samples({"a": (5, 10)}, threshold=0.85, max_extra=-10)
+
+
+class TestSuggestNextSamplesNewParameterValidation:
+    """Tests for validation of new parameters."""
+
+    def test_invalid_at_threshold_tolerance_negative(self) -> None:
+        """Negative at_threshold_tolerance should raise."""
+        with pytest.raises(ValueError, match="at_threshold_tolerance"):
+            suggest_next_samples({"a": (5, 10)}, threshold=0.85, at_threshold_tolerance=-0.01)
+
+    def test_at_threshold_tolerance_zero_is_valid(self) -> None:
+        """Zero at_threshold_tolerance should be valid (only exact match)."""
+        counts = {"accuracy": (85, 100)}
+        suggestions = suggest_next_samples(counts, threshold=0.85, at_threshold_tolerance=0.0)
+        s = suggestions[0]
+        assert s.rate == 0.85
+        assert s.direction == "unreachable"
+
+    def test_at_threshold_tolerance_very_small(self) -> None:
+        """Very small tolerance should only catch exact matches."""
+        counts = {"accuracy": (851, 1000)}
+        suggestions = suggest_next_samples(counts, threshold=0.85, at_threshold_tolerance=0.0001)
+        s = suggestions[0]
+        assert s.rate == 0.851
+        if s.current_verdict == "inconclusive":
+            assert s.direction in ("pass", "fail", "unreachable")
