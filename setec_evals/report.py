@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from setec_evals.exposure import exposure_caveat
 from setec_evals.gates import AcceptanceResult
 
 
@@ -15,8 +16,17 @@ def render_text_report(result: AcceptanceResult) -> str:
         Human-readable plain text report.
     """
     lines: list[str] = []
-    lines.append(f"Overall verdict: {result.overall.upper()}")
+    verdict_str = result.overall.upper()
+    if result.fresh_holdout_required:
+        verdict_str += " (fresh holdout required)"
+    lines.append(f"Overall verdict: {verdict_str}")
     lines.append("")
+
+    # Add exposure warning if applicable
+    if result.exposure_info is not None and result.exposure_info.exposure_count > 0:
+        caveat = exposure_caveat(result.exposure_info.exposure_count)
+        lines.append(f"WARNING: {caveat}")
+        lines.append("")
 
     for criterion in result.criteria_results:
         verdict_symbol = {"pass": "[PASS]", "fail": "[FAIL]", "inconclusive": "[????]"}.get(
@@ -51,8 +61,17 @@ def render_markdown_report(result: AcceptanceResult) -> str:
 
     # Overall verdict with emoji
     verdict_emoji = {"pass": "✅", "fail": "❌", "inconclusive": "⚠️"}.get(result.overall, "❓")
-    lines.append(f"## Acceptance Result: {verdict_emoji} {result.overall.upper()}")
+    verdict_str = result.overall.upper()
+    if result.fresh_holdout_required:
+        verdict_str += " (fresh holdout required)"
+    lines.append(f"## Acceptance Result: {verdict_emoji} {verdict_str}")
     lines.append("")
+
+    # Add exposure warning if applicable
+    if result.exposure_info is not None and result.exposure_info.exposure_count > 0:
+        caveat = exposure_caveat(result.exposure_info.exposure_count)
+        lines.append(f"> ⚠️ **Warning:** {caveat}")
+        lines.append("")
 
     # Summary table
     lines.append("### Criteria Summary")

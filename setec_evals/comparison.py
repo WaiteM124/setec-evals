@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from setec_evals.core import compare_metric
+from setec_evals.exposure import exposure_caveat
 from setec_evals.gates import CaseResult
+
+if TYPE_CHECKING:
+    from setec_evals.exposure import ExposureInfo
 
 
 def compare_runs(
@@ -14,6 +18,7 @@ def compare_runs(
     *,
     metrics: list[str] | None = None,
     alpha: float = 0.05,
+    exposure_info: ExposureInfo | None = None,
 ) -> dict[str, Any]:
     """Paired comparison of two runs on shared case IDs.
 
@@ -26,6 +31,10 @@ def compare_runs(
         metrics: List of metric names to compare. If None, uses all
             metrics that appear in both runs.
         alpha: Significance level for McNemar test (default 0.05).
+        exposure_info: Optional exposure information for the gold set.
+            When provided with exposure_count > 0, a caveat is included
+            in the output noting that if run B was built from run A's
+            failures on this set, the comparison may be optimistic.
 
     Returns:
         Dictionary with:
@@ -33,6 +42,8 @@ def compare_runs(
         - n_excluded_from_a: Cases only in run B
         - n_excluded_from_b: Cases only in run A
         - metrics: Per-metric comparison results with verdicts
+        - exposure_info: ExposureInfo if provided
+        - exposure_caveat: Warning message if exposure_count > 0
 
     Raises:
         ValueError: If runs share no cases.
@@ -97,7 +108,7 @@ def compare_runs(
         second = [cases_b[case_id].outcomes[metric] for case_id in paired_ids]
         metric_results[metric] = compare_metric(first, second, alpha=alpha)
 
-    return {
+    result: dict[str, Any] = {
         "n_shared": len(shared),
         "n_excluded_from_a": len(excluded_from_a),
         "n_excluded_from_b": len(excluded_from_b),
@@ -109,3 +120,12 @@ def compare_runs(
             "'better' and 'worse' describe run B relative to run A."
         ),
     }
+
+    if exposure_info is not None:
+        result["exposure_info"] = exposure_info.to_dict()
+        if exposure_info.exposure_count > 0:
+            result["exposure_caveat"] = exposure_caveat(
+                exposure_info.exposure_count, for_comparison=True
+            )
+
+    return result

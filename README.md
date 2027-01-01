@@ -51,7 +51,7 @@ from setec_evals import (
 # 1. Calculate a Wilson interval for 85/100 correct
 low, high = wilson_interval(85, 100)
 print(f"Rate: 85% (95% CI: {low:.1%} - {high:.1%})")
-# Output: Rate: 85% (95% CI: 77.0% - 90.6%)
+# Output: Rate: 85% (95% CI: 76.7% - 90.7%)
 
 # 2. Plan sample size: how many cases for ±3 percentage points?
 n = minimum_sample_size(0.03, p=0.85)
@@ -146,7 +146,7 @@ print(f"Need {n} cases")  # 139
 
 # How many cases to clear an 85% gate if true accuracy is 92%?
 n = minimum_sample_size_for_gate(threshold=0.85, expected_accuracy=0.92)
-print(f"Need {n} cases to clear the gate")  # 141
+print(f"Need {n} cases to clear the gate")  # 58
 
 # Get a planning table
 table = sample_size_table(margins=(0.05, 0.03, 0.02), p=0.9)
@@ -206,6 +206,56 @@ cases = [
 ```
 
 The `common` metric is judged on 3 cases; `rare_edge_case` is judged on 2.
+
+### Gold-set exposure tracking
+
+A Wilson interval assumes test cases are independent of the system under test. When a team fixes failures by reading a gold set's cases and reruns on the same set, the set has effectively become training data and the interval is optimistic.
+
+**Example:** A team runs 73 cases and sees 5 failures. They fix the prompts based on those failures, then rerun on 71 cases (two removed) and see 0 failures. The Wilson upper bound on error rate is about 5.1%. But when the same fixes are tested on a fresh 60-case holdout, 1 failure appears — upper bound about 8.9%. The interval from the exposed set understates uncertainty.
+
+setec-evals tracks gold-set exposure with a file-based ledger:
+
+```python
+from setec_evals import (
+    CaseResult,
+    Criterion,
+    GateConfig,
+    gold_set_fingerprint,
+    record_exposure,
+    load_exposure_info,
+    evaluate_acceptance,
+    render_text_report,
+)
+
+# Gold set cases
+cases = [CaseResult(f"case_{i}", {"accuracy": i < 95}) for i in range(100)]
+
+# Compute a deterministic fingerprint
+fp = gold_set_fingerprint(cases)
+
+# Record that fixes were made based on this gold set
+record_exposure("exposure_ledger.json", fp, note="Fixed prompt for edge cases")
+
+# Later, load exposure info before evaluation
+exposure_info = load_exposure_info("exposure_ledger.json", fp)
+
+# Evaluate with exposure info
+config = GateConfig(criteria=[
+    Criterion(id="accuracy", metric="accuracy", threshold=0.90, minimum_n=50)
+])
+result = evaluate_acceptance(cases, config, exposure_info=exposure_info)
+
+# Reports show a warning when exposure > 0
+print(render_text_report(result))
+# Output includes:
+#   Overall verdict: PASS (fresh holdout required)
+#   WARNING: Gold set used for 1 fix cycle: interval likely optimistic;
+#            confirm on a fresh holdout.
+```
+
+When `exposure_count > 0` and the verdict would otherwise be pass, `AcceptanceResult.fresh_holdout_required` is set to `True`. The pass is qualified — confirm on a fresh holdout before promoting the system.
+
+McNemar comparisons carry the same caveat: if run B was built from run A's failures on the same gold set, the comparison may be optimistic.
 
 ## Langfuse publishing
 
@@ -268,6 +318,17 @@ pass-cli run --env-file .env.pass -- python your_eval_script.py
 | `minimum_sample_size(margin, p)` | Cases needed for given precision |
 | `minimum_sample_size_for_gate(threshold, expected)` | Cases needed to clear a gate |
 | `sample_size_table(margins, p)` | Planning table for multiple precisions |
+
+### Exposure tracking
+
+| Function/Class | Description |
+|----------------|-------------|
+| `gold_set_fingerprint(cases)` | SHA-256 fingerprint of a gold set |
+| `ExposureInfo` | Exposure data: fingerprint, count, entries |
+| `record_exposure(ledger_path, fingerprint)` | Record a fix/tuning cycle |
+| `get_exposure_count(ledger_path, fingerprint)` | Read exposure count for a fingerprint |
+| `load_exposure_info(ledger_path, fingerprint)` | Load full exposure info |
+| `exposure_caveat(count)` | Generate warning message for exposed sets |
 
 ### Gates
 

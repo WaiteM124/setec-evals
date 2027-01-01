@@ -7,9 +7,12 @@ whether an AI system meets quality thresholds.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from setec_evals.core import interval_spans_threshold, proportion_summary
+
+if TYPE_CHECKING:
+    from setec_evals.exposure import ExposureInfo
 
 Verdict = Literal["pass", "fail", "inconclusive"]
 
@@ -87,11 +90,16 @@ class AcceptanceResult:
         overall: Overall verdict (pass/fail/inconclusive).
         criteria_results: Detailed results for each criterion.
         note: Explanation of the result.
+        exposure_info: Optional exposure information for the gold set.
+        fresh_holdout_required: True when exposure > 0 and verdict would
+            otherwise be pass; the pass is qualified and needs confirmation.
     """
 
     overall: Verdict
     criteria_results: list[dict[str, Any]]
     note: str
+    exposure_info: ExposureInfo | None = None
+    fresh_holdout_required: bool = False
 
 
 def judge_criterion(
@@ -147,12 +155,17 @@ def judge_criterion(
 def evaluate_acceptance(
     cases: list[CaseResult],
     config: GateConfig,
+    *,
+    exposure_info: ExposureInfo | None = None,
 ) -> AcceptanceResult:
     """Evaluate cases against acceptance criteria.
 
     Args:
         cases: List of case results with outcomes per metric.
         config: Gate configuration with criteria to evaluate.
+        exposure_info: Optional exposure information for the gold set.
+            When provided with exposure_count > 0 and the verdict is pass,
+            fresh_holdout_required is set to True.
 
     Returns:
         AcceptanceResult with overall verdict and per-criterion details.
@@ -240,6 +253,12 @@ def evaluate_acceptance(
     else:
         overall = "pass"
 
+    # When the gold set has been exposed (used for fix cycles) and the verdict
+    # would otherwise be pass, mark that a fresh holdout is required
+    fresh_holdout_required = False
+    if exposure_info is not None and exposure_info.exposure_count > 0 and overall == "pass":
+        fresh_holdout_required = True
+
     return AcceptanceResult(
         overall=overall,
         criteria_results=criteria_results,
@@ -247,4 +266,6 @@ def evaluate_acceptance(
             "Inconclusive means n is below the minimum or the Wilson interval spans the threshold. "
             "A hard gate fails when the point estimate is below the threshold."
         ),
+        exposure_info=exposure_info,
+        fresh_holdout_required=fresh_holdout_required,
     )

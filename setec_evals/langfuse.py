@@ -14,6 +14,8 @@ from setec_evals.gates import AcceptanceResult, CaseResult
 if TYPE_CHECKING:
     from langfuse import Langfuse
 
+    from setec_evals.exposure import ExposureInfo
+
 
 def _check_langfuse_available() -> None:
     """Raise ImportError if langfuse is not installed."""
@@ -33,6 +35,7 @@ def publish_acceptance_scores(
     dataset_run_id: str | None = None,
     trace_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    exposure_info: ExposureInfo | None = None,
 ) -> list[Any]:
     """Publish acceptance results as Langfuse scores.
 
@@ -42,6 +45,9 @@ def publish_acceptance_scores(
         dataset_run_id: If provided, attach scores to this dataset run.
         trace_id: If provided, attach scores to this trace.
         metadata: Additional metadata to include with scores.
+        exposure_info: Optional exposure information. If provided,
+            publishes a gold_set_exposure score and includes fingerprint
+            in metadata. Falls back to result.exposure_info if not provided.
 
     Returns:
         List of created score objects.
@@ -55,8 +61,15 @@ def publish_acceptance_scores(
     if dataset_run_id is None and trace_id is None:
         raise ValueError("either dataset_run_id or trace_id must be provided")
 
+    # Use provided exposure_info or fall back to result's exposure_info
+    effective_exposure = exposure_info or result.exposure_info
+
     scores: list[Any] = []
     base_metadata = metadata or {}
+
+    # Add fingerprint to base metadata if exposure info is available
+    if effective_exposure is not None:
+        base_metadata = {**base_metadata, "gold_set_fingerprint": effective_exposure.fingerprint}
 
     for criterion in result.criteria_results:
         score_metadata = {
@@ -95,12 +108,19 @@ def publish_acceptance_scores(
 
     # Publish overall result
     overall_value = {"pass": 1.0, "fail": 0.0, "inconclusive": 0.5}.get(result.overall, 0.0)
+    overall_comment = f"Overall verdict: {result.overall}"
+    if result.fresh_holdout_required:
+        overall_comment += " (fresh holdout required)"
     overall_kwargs: dict[str, Any] = {
         "name": "acceptance_overall",
         "value": overall_value,
         "data_type": "NUMERIC",
-        "comment": f"Overall verdict: {result.overall}",
-        "metadata": {**base_metadata, "verdict": result.overall},
+        "comment": overall_comment,
+        "metadata": {
+            **base_metadata,
+            "verdict": result.overall,
+            "fresh_holdout_required": result.fresh_holdout_required,
+        },
     }
 
     if dataset_run_id:
@@ -109,6 +129,33 @@ def publish_acceptance_scores(
         overall_kwargs["trace_id"] = trace_id
 
     scores.append(client.create_score(**overall_kwargs))
+
+    # Publish gold_set_exposure score if exposure info is available
+    if effective_exposure is not None:
+        exposure_comment = f"Gold set fingerprint: {effective_exposure.fingerprint[:16]}..."
+        if effective_exposure.exposure_count > 0:
+            cycles = "cycle" if effective_exposure.exposure_count == 1 else "cycles"
+            exposure_comment += (
+                f" Used for {effective_exposure.exposure_count} fix {cycles}; "
+                "interval likely optimistic."
+            )
+        exposure_kwargs: dict[str, Any] = {
+            "name": "gold_set_exposure",
+            "value": float(effective_exposure.exposure_count),
+            "data_type": "NUMERIC",
+            "comment": exposure_comment,
+            "metadata": {
+                **base_metadata,
+                "fingerprint": effective_exposure.fingerprint,
+                "entries": effective_exposure.entries,
+            },
+        }
+        if dataset_run_id:
+            exposure_kwargs["dataset_run_id"] = dataset_run_id
+        if trace_id:
+            exposure_kwargs["trace_id"] = trace_id
+
+        scores.append(client.create_score(**exposure_kwargs))
 
     return scores
 
@@ -172,6 +219,7 @@ def publish_wilson_scores(
     dataset_run_id: str | None = None,
     trace_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    exposure_info: ExposureInfo | None = None,
 ) -> list[Any]:
     """Publish Wilson interval scores for metrics across all cases.
 
@@ -184,6 +232,9 @@ def publish_wilson_scores(
         dataset_run_id: If provided, attach scores to this dataset run.
         trace_id: If provided, attach scores to this trace.
         metadata: Additional metadata to include.
+        exposure_info: Optional exposure information. If provided,
+            publishes a gold_set_exposure score and includes fingerprint
+            in metadata.
 
     Returns:
         List of created score objects.
@@ -199,6 +250,10 @@ def publish_wilson_scores(
 
     scores: list[Any] = []
     base_metadata = metadata or {}
+
+    # Add fingerprint to base metadata if exposure info is available
+    if exposure_info is not None:
+        base_metadata = {**base_metadata, "gold_set_fingerprint": exposure_info.fingerprint}
 
     for metric in metric_names:
         successes = 0
@@ -263,5 +318,32 @@ def publish_wilson_scores(
                 value=summary["ci_high"],
             )
         )
+
+    # Publish gold_set_exposure score if exposure info is available
+    if exposure_info is not None:
+        exposure_comment = f"Gold set fingerprint: {exposure_info.fingerprint[:16]}..."
+        if exposure_info.exposure_count > 0:
+            cycles = "cycle" if exposure_info.exposure_count == 1 else "cycles"
+            exposure_comment += (
+                f" Used for {exposure_info.exposure_count} fix {cycles}; "
+                "interval likely optimistic."
+            )
+        exposure_kwargs: dict[str, Any] = {
+            "name": "gold_set_exposure",
+            "value": float(exposure_info.exposure_count),
+            "data_type": "NUMERIC",
+            "comment": exposure_comment,
+            "metadata": {
+                **base_metadata,
+                "fingerprint": exposure_info.fingerprint,
+                "entries": exposure_info.entries,
+            },
+        }
+        if dataset_run_id:
+            exposure_kwargs["dataset_run_id"] = dataset_run_id
+        if trace_id:
+            exposure_kwargs["trace_id"] = trace_id
+
+        scores.append(client.create_score(**exposure_kwargs))
 
     return scores
