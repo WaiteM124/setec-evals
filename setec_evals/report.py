@@ -3,7 +3,75 @@
 from __future__ import annotations
 
 from setec_evals.exposure import exposure_caveat
-from setec_evals.gates import AcceptanceResult
+from setec_evals.gates import AcceptanceResult, SampleSuggestion, suggest_next_samples
+
+
+def _get_sample_suggestions(result: AcceptanceResult) -> list[SampleSuggestion]:
+    """Extract sample suggestions from an acceptance result if any verdict is inconclusive.
+
+    Returns an empty list if all verdicts are decisive.
+    """
+    has_inconclusive = result.overall == "inconclusive" or any(
+        c["verdict"] == "inconclusive" for c in result.criteria_results
+    )
+    if not has_inconclusive:
+        return []
+
+    per_subset_counts: dict[str, tuple[int, int]] = {}
+    thresholds: dict[str, float] = {}
+    for c in result.criteria_results:
+        if c.get("hard_gate"):
+            continue
+        per_subset_counts[c["id"]] = (c["successes"], c["n"])
+        thresholds[c["id"]] = c["threshold"]
+
+    if not per_subset_counts:
+        return []
+
+    first_threshold = next(iter(thresholds.values()))
+    if all(t == first_threshold for t in thresholds.values()):
+        return suggest_next_samples(per_subset_counts, first_threshold)
+
+    all_suggestions: list[SampleSuggestion] = []
+    for subset_id, (successes, n) in per_subset_counts.items():
+        threshold = thresholds[subset_id]
+        suggestions = suggest_next_samples({subset_id: (successes, n)}, threshold)
+        all_suggestions.extend(suggestions)
+
+    all_suggestions.sort(
+        key=lambda s: (
+            0 if s.current_verdict == "inconclusive" else 1,
+            s.extra_needed if s.extra_needed is not None else float("inf"),
+            s.subset,
+        )
+    )
+    return all_suggestions
+
+
+def _render_suggestions_text(suggestions: list[SampleSuggestion]) -> list[str]:
+    """Render sample suggestions as plain text lines."""
+    lines: list[str] = []
+    lines.append("Where to sample next")
+    lines.append("-" * 20)
+    lines.append(
+        "Recommendation: collect FRESH cases; do not reuse spent holdout "
+        "data, as this would optimistically bias the interval."
+    )
+    lines.append("")
+
+    inconclusive = [s for s in suggestions if s.current_verdict == "inconclusive"]
+    for s in inconclusive[:5]:
+        if s.direction == "unreachable":
+            lines.append(f"  {s.subset}: UNREACHABLE")
+            lines.append(f"      {s.note}")
+        else:
+            direction_arrow = "-> pass" if s.direction == "pass" else "-> fail"
+            lines.append(f"  {s.subset}: need {s.extra_needed} more samples {direction_arrow}")
+            lines.append(
+                f"      Current: {s.successes}/{s.n} ({s.rate:.1%}), CI: {s.lower:.3f}-{s.upper:.3f}"
+            )
+    lines.append("")
+    return lines
 
 
 def render_text_report(result: AcceptanceResult) -> str:
@@ -44,8 +112,45 @@ def render_text_report(result: AcceptanceResult) -> str:
             lines.append(f"    Note: {criterion['note']}")
         lines.append("")
 
+    # Add sample suggestions if any verdict is inconclusive
+    suggestions = _get_sample_suggestions(result)
+    if suggestions:
+        lines.extend(_render_suggestions_text(suggestions))
+
     lines.append(f"Note: {result.note}")
     return "\n".join(lines)
+
+
+def _render_suggestions_markdown(suggestions: list[SampleSuggestion]) -> list[str]:
+    """Render sample suggestions as Markdown lines."""
+    lines: list[str] = []
+    lines.append("### Where to sample next")
+    lines.append("")
+    lines.append(
+        "> **Important:** Collect FRESH cases; do not reuse spent holdout data, "
+        "as this would optimistically bias the interval."
+    )
+    lines.append("")
+
+    inconclusive = [s for s in suggestions if s.current_verdict == "inconclusive"]
+    if not inconclusive:
+        return []
+
+    lines.append("| Subset | Current | Rate | CI | Extra needed | Direction |")
+    lines.append("|--------|--------:|-----:|---:|-------------:|-----------|")
+    for s in inconclusive[:5]:
+        if s.direction == "unreachable":
+            extra_str = "—"
+            dir_str = "unreachable"
+        else:
+            extra_str = str(s.extra_needed)
+            dir_str = f"→ {s.direction}"
+        lines.append(
+            f"| {s.subset} | {s.successes}/{s.n} | {s.rate:.1%} | "
+            f"{s.lower:.3f}-{s.upper:.3f} | {extra_str} | {dir_str} |"
+        )
+    lines.append("")
+    return lines
 
 
 def render_markdown_report(result: AcceptanceResult) -> str:
@@ -115,6 +220,11 @@ def render_markdown_report(result: AcceptanceResult) -> str:
         if "note" in criterion:
             lines.append(f"- Note: {criterion['note']}")
         lines.append("")
+
+    # Add sample suggestions if any verdict is inconclusive
+    suggestions = _get_sample_suggestions(result)
+    if suggestions:
+        lines.extend(_render_suggestions_markdown(suggestions))
 
     # Note
     lines.append("---")

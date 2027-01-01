@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from setec_evals.core import proportion_summary
-from setec_evals.gates import AcceptanceResult, CaseResult
+from setec_evals.gates import AcceptanceResult, CaseResult, suggest_next_samples
 
 if TYPE_CHECKING:
     from langfuse import Langfuse
@@ -106,21 +106,85 @@ def publish_acceptance_scores(
         score = client.create_score(**score_kwargs)
         scores.append(score)
 
-    # Publish overall result
+    # Publish overall result with sample suggestions if any verdict is inconclusive
     overall_value = {"pass": 1.0, "fail": 0.0, "inconclusive": 0.5}.get(result.overall, 0.0)
     overall_comment = f"Overall verdict: {result.overall}"
     if result.fresh_holdout_required:
         overall_comment += " (fresh holdout required)"
+
+    overall_metadata: dict[str, Any] = {
+        **base_metadata,
+        "verdict": result.overall,
+        "fresh_holdout_required": result.fresh_holdout_required,
+    }
+
+    # Add sample suggestions to metadata if any verdict is inconclusive
+    has_inconclusive = result.overall == "inconclusive" or any(
+        c["verdict"] == "inconclusive" for c in result.criteria_results
+    )
+    if has_inconclusive:
+        per_subset_counts: dict[str, tuple[int, int]] = {}
+        thresholds: dict[str, float] = {}
+        for c in result.criteria_results:
+            if c.get("hard_gate"):
+                continue
+            per_subset_counts[c["id"]] = (c["successes"], c["n"])
+            thresholds[c["id"]] = c["threshold"]
+
+        if per_subset_counts:
+            suggestions_data: list[dict[str, Any]] = []
+            first_threshold = next(iter(thresholds.values()))
+            if all(t == first_threshold for t in thresholds.values()):
+                suggestions = suggest_next_samples(per_subset_counts, first_threshold)
+            else:
+                suggestions = []
+                for subset_id, (successes, n) in per_subset_counts.items():
+                    threshold = thresholds[subset_id]
+                    ss = suggest_next_samples({subset_id: (successes, n)}, threshold)
+                    suggestions.extend(ss)
+                suggestions.sort(
+                    key=lambda s: (
+                        0 if s.current_verdict == "inconclusive" else 1,
+                        s.extra_needed if s.extra_needed is not None else float("inf"),
+                        s.subset,
+                    )
+                )
+
+            for s in suggestions:
+                if s.current_verdict == "inconclusive":
+                    suggestions_data.append(
+                        {
+                            "subset": s.subset,
+                            "n": s.n,
+                            "successes": s.successes,
+                            "rate": s.rate,
+                            "extra_needed": s.extra_needed,
+                            "direction": s.direction,
+                            "note": s.note,
+                        }
+                    )
+
+            if suggestions_data:
+                overall_metadata["sample_suggestions"] = suggestions_data
+                top = suggestions_data[0]
+                if top["direction"] == "unreachable":
+                    overall_comment += (
+                        f" | Where to sample next: {top['subset']} is unreachable "
+                        "(rate too close to threshold)."
+                    )
+                else:
+                    overall_comment += (
+                        f" | Where to sample next: {top['subset']} needs "
+                        f"{top['extra_needed']} more samples -> {top['direction']}. "
+                        "Use FRESH cases."
+                    )
+
     overall_kwargs: dict[str, Any] = {
         "name": "acceptance_overall",
         "value": overall_value,
         "data_type": "NUMERIC",
         "comment": overall_comment,
-        "metadata": {
-            **base_metadata,
-            "verdict": result.overall,
-            "fresh_holdout_required": result.fresh_holdout_required,
-        },
+        "metadata": overall_metadata,
     }
 
     if dataset_run_id:
