@@ -40,8 +40,10 @@ from setec_evals.gates import (
     CaseResult,
     Criterion,
     GateConfig,
+    SampleSuggestion,
     evaluate_acceptance,
     judge_criterion,
+    suggest_next_samples,
 )
 from setec_evals.report import render_markdown_report, render_text_report
 
@@ -81,8 +83,10 @@ __all__ = [
     "GateConfig",
     "CaseResult",
     "AcceptanceResult",
+    "SampleSuggestion",
     "judge_criterion",
     "evaluate_acceptance",
+    "suggest_next_samples",
     # Comparison
     "compare_runs",
     # Reports

@@ -257,6 +257,54 @@ When `exposure_count > 0` and the verdict would otherwise be pass, `AcceptanceRe
 
 McNemar comparisons carry the same caveat: if run B was built from run A's failures on the same gold set, the comparison may be optimistic.
 
+### Where to sample next
+
+When a gate verdict is inconclusive, the Wilson interval spans the threshold—the sample is too small to decide. The `suggest_next_samples` function calculates how many additional samples are needed to reach a decisive verdict, ranked by effort required.
+
+```python
+from setec_evals import suggest_next_samples
+
+# Per-subset counts: {subset_name: (successes, n)}
+counts = {
+    "accuracy": (90, 100),      # 90% rate, inconclusive at 85% threshold
+    "safety": (98, 100),        # 98% rate, decisive pass
+    "relevance": (17, 20),      # 85% rate exactly at threshold
+    "latency": (14, 20),        # 70% rate with small n, inconclusive
+    "completeness": (60, 100),  # 60% rate, decisive fail
+}
+
+suggestions = suggest_next_samples(counts, threshold=0.85)
+for s in suggestions:
+    if s.current_verdict == "inconclusive":
+        print(f"{s.subset}: {s.direction}, need {s.extra_needed} more")
+# Output:
+#   latency: fail, need 2 more
+#   accuracy: pass, need 124 more
+#   relevance: unreachable, need None more
+```
+
+The output for the example above:
+
+| Subset | Current | Rate | Wilson CI | Extra needed | Direction |
+|--------|--------:|-----:|-----------|-------------:|-----------|
+| latency | 14/20 | 70.0% | 0.481-0.855 | 2 | → fail |
+| accuracy | 90/100 | 90.0% | 0.826-0.945 | 124 | → pass |
+| relevance | 17/20 | 85.0% | 0.640-0.948 | — | unreachable |
+| completeness | 60/100 | 60.0% | 0.502-0.691 | — | decisive fail |
+| safety | 98/100 | 98.0% | 0.930-0.994 | — | decisive pass |
+
+**Key features:**
+
+- **Smoothed rate estimation:** Uses Laplace (add-one) smoothing when projecting future outcomes, so a zero-failure subset (e.g. 10/10) is not treated as perfect. The smoothed rate 11/12 ≈ 91.7% is used for planning, not the observed 100%.
+- **Direction prediction:** Reports whether additional samples would likely lead to a decisive pass (lower bound clears threshold) or decisive fail (upper bound falls below threshold).
+- **At-threshold detection:** When the observed rate is at or within `at_threshold_tolerance` (default 0.01) of the threshold, or the required samples exceed `max_extra` (default 10000), the subset is marked "unreachable" with a note to collect a larger fresh sample or revisit whether the threshold is appropriate.
+- **Ranking:** Inconclusive subsets are ranked by `extra_needed` ascending. Optional `weights` parameter allows ranking by production traffic share (extra_needed / weight).
+- **Budget allocation:** Optional `budget` parameter enables greedy allocation of a labelling budget across subsets.
+
+**Important caveat:** Collect FRESH cases; do not reuse spent holdout data. Rerunning on the same cases after making fixes optimistically biases the interval—the same warning that applies to gold-set exposure tracking.
+
+The text and Markdown reports include a "Where to sample next" section automatically when any verdict is inconclusive. Langfuse publishing adds sample suggestions to the overall score's metadata and comment (no additional numeric scores are created).
+
 ## Langfuse publishing
 
 Publish evaluation results to [Langfuse](https://langfuse.com/) for dashboards and tracking:
@@ -338,8 +386,10 @@ pass-cli run --env-file .env.pass -- python your_eval_script.py
 | `GateConfig` | Collection of criteria with stop rule |
 | `CaseResult` | Single case with outcomes per metric |
 | `AcceptanceResult` | Evaluation result with verdicts |
+| `SampleSuggestion` | Suggestion for where to sample next |
 | `judge_criterion(...)` | Verdict for one criterion |
 | `evaluate_acceptance(cases, config)` | Evaluate all criteria |
+| `suggest_next_samples(counts, threshold)` | Suggest where to sample next when inconclusive |
 
 ### Comparison
 
