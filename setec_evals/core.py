@@ -59,18 +59,24 @@ def wilson_interval(successes: int, n: int, *, z: float = Z_95) -> tuple[float, 
     return low, high
 
 
-def proportion_summary(successes: int, n: int) -> dict[str, float | int]:
+def proportion_summary(
+    successes: int, n: int, *, exposure_count: int | None = None
+) -> dict[str, Any]:
     """Point estimate, n, and 95% Wilson bounds for one proportion.
 
     Args:
         successes: Number of successful outcomes.
         n: Total number of trials.
+        exposure_count: Optional number of fix/tuning cycles this gold set
+            has informed. When provided, included in the output.
 
     Returns:
         Dictionary with keys: successes, n, rate, ci_low, ci_high, level.
+        When exposure_count is provided: also includes exposure_count and
+        fresh_holdout_required (True when exposure_count > 0).
     """
     low, high = wilson_interval(successes, n)
-    return {
+    result: dict[str, Any] = {
         "successes": successes,
         "n": n,
         "rate": successes / n,
@@ -78,6 +84,10 @@ def proportion_summary(successes: int, n: int) -> dict[str, float | int]:
         "ci_high": high,
         "level": 0.95,
     }
+    if exposure_count is not None:
+        result["exposure_count"] = exposure_count
+        result["fresh_holdout_required"] = exposure_count > 0
+    return result
 
 
 def interval_spans_threshold(low: float, high: float, threshold: float) -> bool:
@@ -292,6 +302,7 @@ def plain_english_summary(
     *,
     ci_low: float | None = None,
     ci_high: float | None = None,
+    exposure_count: int = 0,
 ) -> str:
     """Plain-English sentence describing a proportion metric with its CI.
 
@@ -305,6 +316,8 @@ def plain_english_summary(
         n: Total number of trials.
         ci_low: Pre-computed Wilson CI lower bound (computed if None).
         ci_high: Pre-computed Wilson CI upper bound (computed if None).
+        exposure_count: Number of fix/tuning cycles this gold set has informed.
+            When > 0, a warning is appended to the summary.
 
     Returns:
         A full sentence like:
@@ -321,11 +334,18 @@ def plain_english_summary(
     rate_pct = (successes / n) * 100.0 if n > 0 else 0.0
     low_pct = ci_low * 100.0
     high_pct = ci_high * 100.0
-    return (
+    base = (
         f"{metric_label}: {successes}/{n} correct ({rate_pct:.1f}%). "
         f"95% confidence interval: {low_pct:.1f}%-{high_pct:.1f}%. "
         "The true accuracy probably lies in this range."
     )
+    if exposure_count > 0:
+        cycles = "cycle" if exposure_count == 1 else "cycles"
+        base += (
+            f" Gold set used for {exposure_count} fix {cycles}: "
+            "interval likely optimistic; confirm on a fresh holdout."
+        )
+    return base
 
 
 def experiment_summary_text(

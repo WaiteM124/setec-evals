@@ -27,6 +27,14 @@ from setec_evals.core import (
     sample_size_table,
     wilson_interval,
 )
+from setec_evals.exposure import (
+    ExposureInfo,
+    exposure_caveat,
+    get_exposure_count,
+    gold_set_fingerprint,
+    load_exposure_info,
+    record_exposure,
+)
 from setec_evals.gates import (
     AcceptanceResult,
     CaseResult,
@@ -61,6 +69,13 @@ __all__ = [
     "sample_size_table",
     "plain_english_summary",
     "experiment_summary_text",
+    # Exposure tracking
+    "gold_set_fingerprint",
+    "ExposureInfo",
+    "record_exposure",
+    "get_exposure_count",
+    "load_exposure_info",
+    "exposure_caveat",
     # Gates
     "Criterion",
     "GateConfig",
